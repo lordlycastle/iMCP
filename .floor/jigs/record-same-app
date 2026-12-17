@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+from common import NO, YES, CannotTell, ask, call, finish, proof_folder, read_record
+
+DESCRIPTION = """\
+Writes one proof record if two commits give the same release build of iMCP.
+
+For a change that was tested in the running app and then got only new comments or a new text
+in the README. It builds OLDER and NEWER one after the other at the same path, unsigned, and
+compares every file in the two apps. If all are the same, it writes
+proof/<NEWER>/proof.json in the private folder, which points to the record of OLDER. Delete
+that file to undo it. It never replaces a record.
+
+It starts no copy of iMCP. It needs Xcode, some minutes and about 2 GB in the temporary
+folder, which it gives back."""
+EPILOG = """\
+environment:
+  IMCP_FLOOR_HOME  the private folder (default: ~/.local/state/imcp-floor)
+
+exit status, with the reason on the first line of stdout:
+  0  the same, and recorded
+  1  not the same; the files that differ are on the lines after it
+  2  cannot tell, or a wrong call
+
+example:
+  record-same-app --dir . 0123abc fedc321"""
+BUILD_SECONDS = 1800
+UNSIGNED = (
+    "CODE_SIGNING_ALLOWED=NO",
+    "CODE_SIGNING_REQUIRED=NO",
+    "HELPER_CODE_SIGNING_ALLOWED=NO",
+)
+REGISTER = (
+    "/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+    "LaunchServices.framework/Support/lsregister"
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="record-same-app",
+        description=DESCRIPTION,
+        epilog=EPILOG,
+        allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--dir", default=".", help="a folder in the clone (default: .)")
+    parser.add_argument("older", metavar="OLDER", help="the commit that was tested")
+    parser.add_argument("newer", metavar="NEWER", help="the commit to compare with it")
+    options = parser.parse_args()
+    finish(*ask(compare, options.dir, options.older, options.newer))
+
+
+def compare(folder, *names):
+    def git(*command):
+        return call("git", "-C", folder, *command)[1]
+
+    older, newer = (
+        git("rev-parse", "--verify", "--end-of-options", f"{name}^{{commit}}")
+        .decode()
+        .strip()
+        for name in names
+    )
+    if "builds" not in (read_record(older) or {}):
+        raise CannotTell(f"{older[:7]} has no proof record of its own")
+    if read_record(newer) is not None:
+        raise CannotTell(f"{newer[:7]} has a proof record already")
+    with tempfile.TemporaryDirectory(prefix="same-app-") as scratch:
+        before, after = (
+            build(Path(scratch), git("archive", "--format=tar", commit))
+            for commit in (older, newer)
+        )
+    if differing := sorted(
+        name for name in {**before, **after} if before.get(name) != after.get(name)
+    ):
+        reason = f"{len(differing)} of {len(after)} files differ"
+        return NO, "\n".join([reason, *differing])
+    sha256 = digest(json.dumps(after, sort_keys=True).encode())
+    record = {"same_app_as": older, "release_sha256": {"older": sha256, "this": sha256}}
+    proof_folder(newer).mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(proof_folder(newer) / "proof.json", "x", encoding="utf-8") as file:
+        json.dump(record, file, indent=2)
+    return YES, f"{newer[:7]} gives the same app as {older[:7]}: {len(after)} files"
+
+
+def build(scratch, source):
+    """Build an exported commit, and return the hash of every file in the app."""
+    # Both commits use the same paths, because a build can contain them.
+    for name in ("source", "build"):
+        shutil.rmtree(scratch / name, ignore_errors=True)
+    (scratch / "source").mkdir()
+    call("tar", "-x", "-C", str(scratch / "source"), sent=source)
+    command = ("xcodebuild", "-quiet", "-scheme", "iMCP", "-configuration", "Release")
+    where = ("-destination", "platform=macOS", "-derivedDataPath", str(scratch / "build"))
+    project = ("-project", str(scratch / "source/iMCP.xcodeproj"))
+    done = subprocess.run(
+        [*command, *where, *project, *UNSIGNED, "build"],
+        check=False,
+        stdin=subprocess.DEVNULL,
+        stdout=sys.stderr,
+        timeout=BUILD_SECONDS,
+    )
+    app = scratch / "build/Build/Products/Release/iMCP.app"
+    if done.returncode or not app.is_dir():
+        raise CannotTell("xcodebuild failed; see stderr")
+    # Otherwise macOS could open this copy in place of the installed app.
+    subprocess.run([REGISTER, "-u", str(app)], check=False, capture_output=True)
+    files = [each for each in app.rglob("*") if each.is_file() and not each.is_symlink()]
+    return {str(each.relative_to(app)): digest(each.read_bytes()) for each in files}
+
+
+def digest(content):
+    return hashlib.sha256(content).hexdigest()
+
+
+if __name__ == "__main__":
+    main()
