@@ -18,23 +18,32 @@ is for.
 
 1. **Start from the original.** Branch off `upstream/main`, never off `floor`. Write down the
    goal, and what will be shown in the running app, before building.
-2. **Build, prove, review.** Three different workers. The proof comes from the running app,
+2. **Ask how else it could go wrong.** Someone who will not build the change reads the goal and
+   the code it touches, and lists other ways the change could reach people, leak or slow down.
+   Each answer becomes one more thing to show in the running app, or is written down as left
+   out, with the reason. On trial here since 17 December 2026: the maintainer's first two reviews
+   found 9 such cases that nobody had planned to show.
+3. **Build, prove, review.** Three different workers. The proof comes from the running app,
    built from a clean checkout of the commit, next to the app as it was before.
-3. **Look before the push.** A push to this fork is public at once. From a checkout of this
+4. **Look before the push.** A push to this fork is public at once. From a checkout of this
    branch: `.floor/jigs/fit-to-send --before-push --base upstream/main --head <branch>`.
-4. **Bring this branch up to date.** Merge `upstream/main` into `floor` and push it to the fork.
+5. **Bring this branch up to date.** Merge `upstream/main` into `floor` and push it to the fork.
    Otherwise the build and tests run against an older iMCP.
-5. **Open a practice pull request** in this fork, always naming the fork, because `gh` would
+6. **Open a practice pull request** in this fork, always naming the fork, because `gh` would
    otherwise pick the original project:
    `gh pr create --repo lordlycastle/iMCP --base floor --head <branch> --draft --title <title>
-   --body-file <file>`, with "Practice run" in the title. Its text has a `## Proof` list with one item for each thing that was to be
-   shown. Never link the original project's issues or pull requests, there or in a commit: GitHub
+   --body-file <file>`, with "Practice run" in the title. Its text has a `## Proof` list with
+   one item for each thing that was to be shown. Never link the original project's issues or pull requests, there or in a commit: GitHub
    would show the mention in the original.
-6. **Run the gate** `ready-to-merge`. It means ready to send: the practice pull request is
+7. **Run the gate** `ready-to-merge`. It means ready to send: the practice pull request is
    closed, never merged.
-7. **The owner opens the real pull request**, with a text of its own.
-8. **Finished** is when the change was seen working in the owner's installed iMCP, after the
-   maintainer released it. If the maintainer declines, it ends there.
+8. **The owner opens the real pull request**, with a text of its own.
+9. **After the maintainer's review**, the changes asked for go through 2 to 7 again. The new
+   proof is compared with the app where the change starts, not with the version that was
+   reviewed. A commit that only changes comments or the README needs no new run:
+   `.floor/jigs/record-same-app` shows that it gives the same app.
+10. **Finished** is when the change was seen working in the owner's installed iMCP, after the
+    maintainer released it. If the maintainer declines, it ends there.
 
 The steps that the shared line calls merge and live are the maintainer's, so no check here
 covers them.

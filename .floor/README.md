@@ -23,8 +23,9 @@ A change goes into a practice pull request from its own branch into this one. Th
 their answers there as one comment, and it is closed without merging. The program that runs
 them, `green-on-current-main` and the line that `extends: change` refers to are not public.
 
-This branch is the original `main` with two differences: this folder, and `floor` in the list of
-branches that `.github/workflows/ci.yml` tests pull requests for. `main` in this fork stays the
-same as the original.
+This branch is the original `main` with three differences: this folder, `floor` in the list of
+branches that `.github/workflows/ci.yml` tests pull requests for, and no macOS 27 build there,
+because GitHub gives this fork no machine for it. The original project still builds on macOS 27
+when it gets the real pull request. `main` in this fork stays the same as the original.
 
 Test the checks with `python3 -m unittest discover -s .floor/tests`.
