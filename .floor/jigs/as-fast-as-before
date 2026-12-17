@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+import math
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+from common import (
+    CANNOT_TELL,
+    ENVIRONMENT_HELP,
+    NO,
+    YES,
+    answer,
+    proof_of,
+    tested_at,
+    variable,
+    version_before,
+)
+
+ALLOWED = 1.10
+FEWEST = 30
+SIDES = ("before", "after")
+HELP = f"""\
+Read-only: is every timed call at most 10% slower than before the change?
+
+usage: as-fast-as-before [--help]
+
+It compares the median times under "calls" in the proof record of this commit, or of an older
+one that gives the same app, in the private folder at proof/<commit>/proof.json. A median of
+fewer than {FEWEST} calls does not count. The format is in proven-in-the-real-app.md.
+
+It reads the private folder, and GitHub through gh, and changes nothing. The first line of
+the answer is for the public. The lines after it have the times.
+
+not noticed:
+  - a slow call that nobody timed, or one that got fast because it fails
+  - a few slow calls among many fast ones
+  - memory, battery, and how the app behaves with many clients
+
+{ENVIRONMENT_HELP}
+
+exit status:
+  0  yes
+  1  no, or nothing was timed at this version
+  2  cannot tell, also when too few calls were timed"""
+
+
+def judge():
+    head = variable("FLOOR_HEAD")
+    tested, record = proof_of(head) or (head, {})
+    calls = record.get("calls")
+    if not calls:
+        return NO, f"no calls were timed at {tested_at(tested, head)}"
+    start = version_before(record, tested)
+    if not all(re.fullmatch("[a-z0-9_-]+", name) for name in calls):
+        return CANNOT_TELL, "a timed call has a name that is not a tool's"
+
+    times = [listed(name, each) for name, each in calls.items()]
+    thin = [name for name, each in calls.items() if not usable(each)]
+    slow = [
+        name for name, each in calls.items() if name not in thin and ratio(each) > ALLOWED
+    ]
+    if slow:
+        reason = f"more than 10% slower than {start[:7]}: {', '.join(slow)}"
+        return NO, "\n".join([reason, *times])
+    if thin:
+        reason = f"timed fewer than {FEWEST} times, or without a usable time: "
+        return CANNOT_TELL, "\n".join([reason + ", ".join(thin), *times])
+    reason = f"not more than 10% slower than {start[:7]}: {', '.join(calls)}"
+    return YES, "\n".join([f"{reason}; timed at {tested_at(tested, head)}", *times])
+
+
+def usable(times):
+    return all(
+        times[side]["count"] >= FEWEST and 0 < times[side]["median_ms"] < math.inf
+        for side in SIDES
+    )
+
+
+def ratio(times):
+    before, after = (times[side]["median_ms"] for side in SIDES)
+    return after / before
+
+
+def listed(name, times):
+    before, after = (
+        f"{times[side]['median_ms']} ms ({times[side]['count']} calls)" for side in SIDES
+    )
+    return f"{name}: {before} before, {after} after"
+
+
+if __name__ == "__main__":
+    answer(judge, HELP)

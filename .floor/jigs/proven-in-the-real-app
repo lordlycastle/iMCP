@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+from common import (
+    ENVIRONMENT_HELP,
+    NO,
+    YES,
+    CannotTell,
+    answer,
+    proof_folder,
+    proof_of,
+    pull_request,
+    tested_at,
+    version_before,
+)
+
+HELP = f"""\
+Read-only: was everything promised as proof seen in the running app, at this version?
+
+usage: proven-in-the-real-app [--help]
+
+The promises are the list items under "## Proof" in the pull request's text. The evidence
+is the record of this commit in the private folder, proof/<commit>/proof.json, or that of an
+older one that gives the same app. The format is in proven-in-the-real-app.md.
+
+It reads GitHub through gh and the private folder, and changes nothing. The answer names
+promises and commits, never what is in the evidence.
+
+not noticed:
+  - whether the evidence shows what the record says it shows
+  - whether the app was really built from the commit that the record names
+  - a promise that should have been made and was not
+
+{ENVIRONMENT_HELP}
+
+exit status, with the reason on one line of stdout:
+  0  yes
+  1  no
+  2  cannot tell"""
+
+HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*")
+ITEM = re.compile(r"\s*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.+)")
+
+
+def judge():
+    pull = pull_request()
+    head = pull["head"]["sha"]
+    promised = promises(pull["body"] or "")
+    if not promised:
+        return NO, "the pull request does not say under Proof what will be shown"
+    found = proof_of(head)
+    if not found:
+        return NO, f"there is no evidence from the app at {head[:7]}"
+    tested, record = found
+    folder = proof_folder(tested)
+    start = version_before(record, tested)
+    if not plain(record["prover"]):
+        raise CannotTell("the record does not say who ran the app")
+    if plain(record["prover"]).lower() in [plain(b).lower() for b in builders(record)]:
+        return NO, "someone who built the change also proved it"
+
+    cases = {plain(case["case"]): case for case in record["cases"]}
+    if len(cases) != len(record["cases"]):
+        raise CannotTell("the record has the same case twice")
+    others = [case for text, case in cases.items() if text not in promised]
+    if failed := [case for case in others if case["held"] is not True]:
+        raise CannotTell(f"{len(failed)} cases that were not promised did not hold")
+    if missing := [text for text in promised if text not in cases]:
+        return NO, f"{count(missing, promised)} have no evidence, first: {missing[0]}"
+    failed, bare, compared = [], [], 0
+    for text in promised:
+        before, after = (files(folder, cases[text].get(s)) for s in ("before", "after"))
+        if before & after:
+            raise CannotTell("the record shows one file for both before and after")
+        if cases[text]["held"] is not True:
+            failed.append(text)
+        elif not after:
+            bare.append(text)
+        compared += bool(before)
+    if failed:
+        return NO, f"{count(failed, promised)} did not hold, first: {failed[0]}"
+    if bare:
+        return NO, f"{count(bare, promised)} have no file to show, first: {bare[0]}"
+    if not compared:
+        return NO, f"nothing shows how it was before, at {start[:7]}"
+    return YES, (
+        f"{count(promised, promised)} seen in the app, {compared} of them next to "
+        f"{start[:7]}; tested at {tested_at(tested, head)}"
+    )
+
+
+def promises(text):
+    """Return the list items under the heading Proof, down to the next one of its level."""
+    found, level = [], 0
+    for line in text.splitlines():
+        heading = HEADING.fullmatch(line)
+        if heading and (not level or len(heading[1]) <= level):
+            level = len(heading[1]) if plain(heading[2] or "").lower() == "proof" else 0
+        elif heading or not level or not line.strip():
+            continue
+        elif item := ITEM.fullmatch(line):
+            found.append(plain(item[1]))
+        elif found and line[0].isspace():
+            found[-1] += f" {plain(line)}"
+        else:
+            raise CannotTell("there is more than a list under Proof")
+    return found
+
+
+def builders(record):
+    if not isinstance(record["builders"], list) or not record["builders"]:
+        raise CannotTell("the record does not list who built the change")
+    return record["builders"]
+
+
+def files(folder, names):
+    """Return the files of one side of a case, all of them in the commit's own folder."""
+    found = set()
+    for name in names or []:
+        path = (folder / name).resolve()
+        if folder.resolve() not in path.parents or path.name == "proof.json":
+            raise CannotTell("the record points to a file that is not evidence of its own")
+        if not path.is_file() or not path.stat().st_size:
+            raise CannotTell("a file that the record points to is missing or empty")
+        found.add(path)
+    return found
+
+
+def plain(text):
+    return " ".join(text.split())
+
+
+def count(some, promised):
+    return f"{len(some)} of {len(promised)} promises"
+
+
+if __name__ == "__main__":
+    answer(judge, HELP)
