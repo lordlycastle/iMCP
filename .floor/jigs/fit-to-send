@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+import argparse
+import re
+import sys
+import tempfile
+import unicodedata
+
+sys.dont_write_bytecode = True
+
+from common import (
+    CANNOT_TELL,
+    ENVIRONMENT_HELP,
+    NO,
+    YES,
+    CannotTell,
+    ahead_of_original,
+    ask,
+    call,
+    finish,
+    private_folder,
+    pull_request,
+    variable,
+)
+
+SUMMARY = "Read-only: is there nothing in the change that should not leave?"
+DESCRIPTION = f"""\
+{SUMMARY}
+
+It reads every commit that the original project does not have yet, not only the result,
+because the commits are sent too. It looks for:
+  - files of the floor
+  - what matches private-words.txt in the private folder: in added lines, names of files,
+    people and the branch, commit messages, and the pull request's title and text
+  - what matches private-in-messages.txt there: in all of these except files and people
+  - what gitleaks takes for a secret
+  - an author's or committer's address that is not a GitHub noreply address
+
+Both lists hold one regular expression per line, for any letter case.
+
+Without options it judges the pull request named by the environment. That comes after the
+push, when the commits are public already, so run it with --before-push first.
+
+The first line of the answer is for the public and says only how much was found. The lines
+after it say where, never what."""
+EPILOG = f"""\
+not noticed:
+  - something private that is in no list, such as a real event or a real name
+  - a match that is split over two lines
+  - the text of the pull request in the original project
+
+{ENVIRONMENT_HELP}
+
+exit status:
+  0  yes
+  1  no
+  2  cannot tell, or a wrong call
+
+example:
+  fit-to-send --before-push --dir . --base upstream/main --head my-branch"""
+
+MOST_COMMITS = 60
+FLOOR_FILES = re.compile(r"(.*/)?\.floor(/.*)?", re.I | re.S)
+NOREPLY = re.compile(r".*@users\.noreply\.github\.com|noreply@github\.com", re.I)
+HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+ESCAPED = re.compile(rb'\\([0-7]{3}|[abtnvfr"\\])')
+LETTERS = dict(zip(b'abtnvfr"\\', b'\a\b\t\n\v\f\r"\\'))
+# Whatever the user's settings say, the output has to look like GitHub's.
+PLAIN_DIFF = (
+    *("-c", "diff.suppressBlankEmpty=false", "show", "--format=", "--patch"),
+    *("--no-color", "--no-ext-diff", "--no-textconv", "--no-show-signature"),
+    *("--src-prefix=a/", "--dst-prefix=b/", "--no-relative"),
+    *("--submodule=short", "--ignore-submodules=none"),
+)
+PLAIN_LOG = ("log", "-z", "--no-show-signature", "--no-mailmap", "--encoding=UTF-8")
+LEAKS = 9
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="fit-to-send",
+        description=DESCRIPTION,
+        epilog=EPILOG,
+        allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--before-push",
+        action="store_true",
+        help="judge local commits instead of a pull request; asks GitHub nothing",
+    )
+    parser.add_argument(
+        "--dir", default=".", help="a folder in the clone, with --before-push (default: .)"
+    )
+    parser.add_argument(
+        "--base",
+        default="upstream/main",
+        help="what the original project has, as last fetched, with --before-push "
+        "(default: %(default)s)",
+    )
+    parser.add_argument(
+        "--head",
+        default="HEAD",
+        help="the branch to judge, with --before-push (default: %(default)s)",
+    )
+    options = parser.parse_args()
+    if options.before_push:
+        finish(*ask(judge_local, options.dir, options.base, options.head))
+    finish(*ask(judge_pull_request))
+
+
+def judge_pull_request():
+    pull = pull_request()
+    repo, ahead = variable("FLOOR_REPO"), ahead_of_original()
+    if ahead["total_commits"] != len(ahead["commits"]):
+        raise CannotTell(f"GitHub lists only some of {ahead['total_commits']} commits")
+    commits = [
+        {
+            "id": each["sha"],
+            "parents": len(each["parents"]),
+            "addresses": [each["commit"][who]["email"] for who in ("author", "committer")],
+            "people": [each["commit"][who]["name"] for who in ("author", "committer")],
+            "message": each["commit"]["message"],
+        }
+        for each in ahead["commits"]
+    ]
+
+    def diff_of(commit):
+        as_diff = ("-H", "Accept: application/vnd.github.diff")
+        return call("gh", "api", f"repos/{repo}/commits/{commit}", *as_diff)[1]
+
+    texts = {
+        "the name of the branch": pull["head"]["ref"],
+        "the pull request's title": pull["title"],
+        "the pull request's text": pull["body"] or "",
+    }
+    return judge(pull["head"]["sha"], commits, diff_of, texts)
+
+
+def judge_local(folder, base, head):
+    def git(*command):
+        return call("git", "-C", folder, *command)[1]
+
+    def commit_of(name):
+        wanted = f"{name}^{{commit}}"
+        return git("rev-parse", "--verify", "--end-of-options", wanted).decode().strip()
+
+    newest = commit_of(head)
+    span = f"{commit_of(base)}..{newest}"
+    listed = git(*PLAIN_LOG, "--format=%H%n%P%n%ae%n%ce%n%an%n%cn%n%B", span, "--")
+    commits = []
+    for entry in filter(None, readable(listed).split("\0")):
+        found, parents, author, committer, *people, message = entry.split("\n", 6)
+        commits.append(
+            {
+                "id": found,
+                "parents": len(parents.split()),
+                "addresses": [author, committer],
+                "people": people,
+                "message": message,
+            }
+        )
+    branch = readable(git("rev-parse", "--symbolic-full-name", head)).strip()
+    if not branch.startswith(("refs/heads/", "refs/remotes/")):
+        raise CannotTell("--head has to name a branch, because its name is sent too")
+    texts = {"the name of the branch": branch}
+    return judge(newest, commits, lambda commit: git(*PLAIN_DIFF, commit, "--"), texts)
+
+
+def judge(newest, commits, diff_of, texts):
+    if not commits:
+        raise CannotTell("the original project has every commit already")
+    if len(commits) > MOST_COMMITS:
+        raise CannotTell(f"there are {len(commits)} commits, more than can be read")
+    if any(commit["parents"] != 1 for commit in commits):
+        raise CannotTell("one of the commits is a merge, which this cannot read")
+    words, unwanted = (
+        expressions("private-words.txt"),
+        expressions("private-in-messages.txt"),
+    )
+
+    found, unread, everything = [], [], []
+    messages = {f"the message of {c['id'][:7]}": c["message"] for c in commits}
+    for where, text in {**texts, **messages}.items():
+        everything.append(text)
+        if matches(words, text):
+            found.append(f"a private word in {where}")
+        if matches(unwanted, text):
+            found.append(f"something private for messages in {where}")
+    for commit in commits:
+        short = commit["id"][:7]
+        if not all(NOREPLY.fullmatch(address) for address in commit["addresses"]):
+            found.append(f"an email address as author or committer of {short}")
+        if any(matches(words, name) for name in commit["people"]):
+            found.append(f"a private word in the author or committer of {short}")
+        try:
+            files = files_in(readable(diff_of(commit["id"])))
+        except CannotTell as error:
+            unread.append(f"{short}: {error}")
+            continue
+        for path, added in files:
+            everything.append(path)
+            name = path
+            if matches(words, path):
+                name = "a file with a private name"
+                found.append(f"a private word in the name of a file in {short}")
+            if FLOOR_FILES.fullmatch(path):
+                found.append(f"a file of the floor in {short}: {name}")
+            if added is None:
+                unread.append(f"{short}: {name} is binary")
+                continue
+            everything += [text for _, text in added]
+            found += [
+                f"a private word in {short}: {name} line {number}"
+                for number, text in added
+                if matches(words, text)
+            ]
+    if leaks := secrets(everything):
+        found.append(f"{leaks} possible secrets, found by gitleaks")
+
+    by_hand = "run it by hand for the places"
+    if found:
+        return NO, "\n".join([f"{len(found)} to take out; {by_hand}", *found, *unread])
+    if unread:
+        reason = f"{len(unread)} parts that a person has to look at; {by_hand}"
+        return CANNOT_TELL, "\n".join([reason, *unread])
+    return YES, f"nothing found in {len(commits)} commits up to {newest[:7]}"
+
+
+def expressions(name):
+    try:
+        text = (private_folder() / name).read_text(encoding="utf-8")
+    except (OSError, ValueError) as error:
+        raise CannotTell(f"{name} cannot be read") from error
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip() or line.startswith("#"):
+            continue
+        try:
+            found.append(re.compile(composed(line.strip()), re.I | re.M))
+        except re.error as error:
+            raise CannotTell(f"line {number} of {name} is not valid") from error
+    if not found:
+        raise CannotTell(f"{name} is empty")
+    return found
+
+
+def matches(patterns, text):
+    return any(each.search(composed(text)) for each in patterns)
+
+
+def composed(text):
+    """Return one spelling for a letter with an accent, which Unicode can write in two."""
+    return unicodedata.normalize("NFC", text)
+
+
+def readable(output):
+    try:
+        return output.decode()
+    except UnicodeDecodeError as error:
+        raise CannotTell("there is text that is not UTF-8") from error
+
+
+def files_in(diff):
+    """Return each file's path and its added lines with their numbers, or None if binary."""
+    if not diff.startswith("diff --git ") or not diff.endswith("\n"):
+        raise CannotTell("there is no whole diff")
+    files = []
+    old = new = number = 0
+    # Not splitlines: a form feed inside a line would break the count of a hunk.
+    for line in diff.split("\n"):
+        if old > 0 or new > 0:
+            if line.startswith("+"):
+                files[-1][1].append((number, line[1:]))
+                new, number = new - 1, number + 1
+            elif line.startswith("-"):
+                old -= 1
+            elif line.startswith(" "):
+                old, new, number = old - 1, new - 1, number + 1
+            elif not line.startswith("\\"):
+                raise CannotTell("a diff ends in the middle")
+        elif line.startswith("diff --git "):
+            files.append([same_path(line[len("diff --git ") :]), []])
+        elif files and line.startswith(("rename to ", "copy to ")):
+            files[-1][0] = unquoted(line.split(" to ", 1)[1])
+        elif files and (hunk := HUNK.match(line)):
+            old, new = (int(hunk[each] or 1) for each in (1, 3))
+            number = int(hunk[2])
+        elif files and line.startswith(("Binary files ", "GIT binary patch")):
+            files[-1][1] = None
+    if old > 0 or new > 0:
+        raise CannotTell("a diff ends in the middle")
+    if any(path is None for path, _ in files):
+        raise CannotTell("the name of a file in a diff cannot be read")
+    return files
+
+
+def same_path(names):
+    """Return P from 'a/P b/P', or None if the two differ, as they do in a rename."""
+    first = names[: len(names) // 2]
+    second = first.replace("a/", "b/", 1)
+    if names != f"{first} {second}" or not first.startswith(("a/", '"a/')):
+        return None
+    return unquoted(first)[len("a/") :]
+
+
+def unquoted(path):
+    """Undo git's quoting of a path with unusual characters."""
+    if not path.startswith('"'):
+        return path
+
+    def letter(found):
+        code = found[1]
+        return bytes([int(code, 8) if code.isdigit() else LETTERS[code[0]]])
+
+    return readable(ESCAPED.sub(letter, path[1:-1].encode()))
+
+
+def secrets(texts):
+    """Return how many secrets gitleaks sees. Its report is redacted and goes nowhere."""
+    command = ("gitleaks", "stdin", "--no-banner", "--redact", "--log-level=error")
+    strict = ("--ignore-gitleaks-allow", f"--exit-code={LEAKS}")
+    report = ("--report-format=json", "--report-path=-")
+    sent = "\n".join(texts).encode()
+    # An empty folder, because gitleaks reads its exceptions from the one it starts in.
+    with tempfile.TemporaryDirectory() as empty:
+        code, out = call(
+            *command, *strict, *report, sent=sent, accepted=(0, LEAKS), folder=empty
+        )
+    return max(out.count(b'"RuleID"'), int(code == LEAKS))
+
+
+if __name__ == "__main__":
+    main()
