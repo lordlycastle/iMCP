@@ -12,5 +12,7 @@ One file per area:
 - **This fork is public.** Leave out private repos, real events, names, addresses and playlist titles.
 - One short entry per item: the problem, what is known, and a full link. Leave the fix for later.
 - Say whether something was tested or only read in the code.
+- Before a push, run the fork's privacy check from the `floor` branch:
+  `.floor/jigs/fit-to-send --before-push --dir <clone> --base origin/backlog --head backlog`
 - Keep to your own area's file, and pull before you push, because several sessions write here.
 - When an item is done, move it to the file's "Done" section with a link to what closed it.
