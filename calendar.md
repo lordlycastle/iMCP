@@ -3,8 +3,8 @@
 ## Waiting
 
 - **Asking before a change reaches other people is in review.** https://github.com/mattt/iMCP/pull/454
-  shows a window before a client changes an event with guests. On 17 December the maintainer asked for
-  five changes. They are built and pass the tests, and still need a run in the real app before a push.
+  shows a window before a client makes a change that can reach someone else. The maintainer's five
+  changes from 17 December are pushed. Last checked on 17 December, at commit accbdd9.
 - **The issue closes when that merges:** https://github.com/mattt/iMCP/issues/452
 
 ## After a release has it
