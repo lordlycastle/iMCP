@@ -70,7 +70,8 @@ holds. `record-same-app` builds the release version of both commits and compares
     .floor/jigs/record-same-app --dir <clone> <tested commit> <new commit>
 
 If all are the same, it writes a record for the new commit that points to the older one, and the
-answer names both. Test builds will not do, because they contain line numbers.
+answer names both. Test builds will not do, because they contain line numbers. Compiled images
+are compared by what is in them, because Xcode packs the same images in different ways.
 
 Not noticed: whether the evidence shows what the record says, whether the app was really built
 from the commit named, a program that the change touches and the record leaves out, and a promise

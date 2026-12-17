@@ -21,6 +21,9 @@ compares every file in the two apps. If all are the same, it writes
 proof/<NEWER>/proof.json in the private folder, which points to the record of OLDER. Delete
 that file to undo it. It never replaces a record.
 
+Compiled images, Assets.car, are compared by the list of what is in them, with a digest of
+each image: Xcode packs the same images in one of several ways, at random.
+
 It starts no copy of iMCP. It needs Xcode, some minutes and about 2 GB in the temporary
 folder, which it gives back."""
 EPILOG = """\
@@ -116,7 +119,17 @@ def build(scratch, source):
     # Otherwise macOS could open this copy in place of the installed app.
     subprocess.run([REGISTER, "-u", str(app)], check=False, capture_output=True)
     files = [each for each in app.rglob("*") if each.is_file() and not each.is_symlink()]
-    return {str(each.relative_to(app)): digest(each.read_bytes()) for each in files}
+    return {str(each.relative_to(app)): digest(content(each)) for each in files}
+
+
+def content(path):
+    if path.name != "Assets.car":
+        return path.read_bytes()
+    _, listed = call("xcrun", "assetutil", "--info", str(path))
+    images = json.loads(listed)
+    for image in images:
+        image.pop("Timestamp", None)
+    return json.dumps(images, sort_keys=True).encode()
 
 
 def digest(content):

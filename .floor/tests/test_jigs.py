@@ -43,6 +43,14 @@ app = Path(given["-derivedDataPath"], "Build/Products", given["-configuration"],
 (app / "Contents/Info.plist").write_text("info")
 code = (Path(given["-project"]).parent / "Main.swift").read_text()
 (app / "Contents/MacOS/iMCP").write_text(code.split(" //")[0])
+(app / "Contents/Assets.car").write_text(code)
+"""
+
+FAKE_XCRUN = """\
+#!/usr/bin/env python3
+import json, sys
+packed = open(sys.argv[-1]).read()
+print(json.dumps([{{"Timestamp": packed}}, {{"SHA1Digest": f"{image}"}}]))
 """
 
 
@@ -679,6 +687,7 @@ class SameAppTest(JigTest):
                 )
             self.commits.append(done.stdout.decode().strip())
         self.program("xcodebuild", FAKE_XCODEBUILD)
+        self.program("xcrun", FAKE_XCRUN.format(image="same"))
 
     def compare(self, code, public, older, newer, private=""):
         commits = (self.commits[older], self.commits[newer])
@@ -686,7 +695,7 @@ class SameAppTest(JigTest):
 
     def test_it_records_only_the_same_app(self):
         self.record(self.commits[0])
-        self.compare(NO, "1 of 2 files differ", 0, 2, private="Contents/MacOS/iMCP")
+        self.compare(NO, "1 of 3 files differ", 0, 2, private="Contents/MacOS/iMCP")
         self.assertFalse((self.home / "proof" / self.commits[2]).exists())
         self.compare(YES, "gives the same app", 0, 1)
         written = json.loads(
@@ -694,6 +703,11 @@ class SameAppTest(JigTest):
         )
         self.assertEqual(written["same_app_as"], self.commits[0])
         self.compare(CANNOT_TELL, "has a proof record already", 0, 1)
+
+    def test_another_image_is_another_app(self):
+        self.record(self.commits[0])
+        self.program("xcrun", FAKE_XCRUN.format(image="{packed}"))
+        self.compare(NO, "1 of 3 files differ", 0, 1, private="Contents/Assets.car")
 
     def test_cannot_tell(self):
         self.compare(CANNOT_TELL, "no proof record of its own", 0, 1)
