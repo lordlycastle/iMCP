@@ -55,12 +55,12 @@ def judge():
     if not found:
         return NO, f"there is no evidence from the app at {head[:7]}"
     tested, record = found
-    folder = proof_folder(tested)
+    folder, at = proof_folder(tested), f"at {tested_at(tested, head)}"
     start = version_before(record, tested)
     if not plain(record["prover"]):
         raise CannotTell("the record does not say who ran the app")
     if plain(record["prover"]).lower() in [plain(b).lower() for b in builders(record)]:
-        return NO, "someone who built the change also proved it"
+        return NO, f"someone who built the change also proved it, {at}"
 
     cases = {plain(case["case"]): case for case in record["cases"]}
     if len(cases) != len(record["cases"]):
@@ -69,7 +69,7 @@ def judge():
     if failed := [case for case in others if case["held"] is not True]:
         raise CannotTell(f"{len(failed)} cases that were not promised did not hold")
     if missing := [text for text in promised if text not in cases]:
-        return NO, f"{count(missing, promised)} have no evidence, first: {missing[0]}"
+        return NO, f"{count(missing, promised)} have no evidence {at}, first: {missing[0]}"
     failed, bare, compared = [], [], 0
     for text in promised:
         before, after = (files(folder, cases[text].get(s)) for s in ("before", "after"))
@@ -81,14 +81,14 @@ def judge():
             bare.append(text)
         compared += bool(before)
     if failed:
-        return NO, f"{count(failed, promised)} did not hold, first: {failed[0]}"
+        return NO, f"{count(failed, promised)} did not hold {at}, first: {failed[0]}"
     if bare:
-        return NO, f"{count(bare, promised)} have no file to show, first: {bare[0]}"
+        return NO, f"{count(bare, promised)} have no file to show {at}, first: {bare[0]}"
     if not compared:
-        return NO, f"nothing shows how it was before, at {start[:7]}"
+        return NO, f"nothing shows how it was before, at {start[:7]}; tested {at}"
     return YES, (
         f"{count(promised, promised)} seen in the app, {compared} of them next to "
-        f"{start[:7]}; tested at {tested_at(tested, head)}"
+        f"{start[:7]}; tested {at}"
     )
 
 

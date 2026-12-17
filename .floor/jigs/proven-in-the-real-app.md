@@ -18,6 +18,10 @@ Tests show that nothing old broke. This asks for what a user would see or experi
 - **cannot tell**: the app was not tied to its commit when it ran, the record has a mistake in it,
   there is more than a list under `## Proof`, or this machine has no private folder.
 
+Not noticed: whether the evidence shows what the record says, whether the app was really built
+from the commit named, a program that the change touches and the record leaves out, and a promise
+that should have been made and was not.
+
 ## The record
 
 Evidence stays on the machine where it was made, in
@@ -65,14 +69,10 @@ Evidence stays on the machine where it was made, in
 ## After a change to comments
 
 A commit that only changes comments or the README gives the same app, so the older proof still
-holds. `record-same-app` builds the release version of both commits and compares every file:
+holds. `record-same-app` builds the release version of both commits and compares everything in them:
 
     .floor/jigs/record-same-app --dir <clone> <tested commit> <new commit>
 
 If all are the same, it writes a record for the new commit that points to the older one, and the
 answer names both. Test builds will not do, because they contain line numbers. Compiled images
 are compared by what is in them, because Xcode packs the same images in different ways.
-
-Not noticed: whether the evidence shows what the record says, whether the app was really built
-from the commit named, a program that the change touches and the record leaves out, and a promise
-that should have been made and was not.

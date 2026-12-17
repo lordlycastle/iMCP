@@ -48,9 +48,9 @@ exit status:
 def judge():
     head = variable("FLOOR_HEAD")
     tested, record = proof_of(head) or (head, {})
-    calls = record.get("calls")
+    calls, at = record.get("calls"), f"at {tested_at(tested, head)}"
     if not calls:
-        return NO, f"no calls were timed at {tested_at(tested, head)}"
+        return NO, f"no calls were timed {at}"
     start = version_before(record, tested)
     if not all(re.fullmatch("[a-z0-9_-]+", name) for name in calls):
         return CANNOT_TELL, "a timed call has a name that is not a tool's"
@@ -62,12 +62,12 @@ def judge():
     ]
     if slow:
         reason = f"more than 10% slower than {start[:7]}: {', '.join(slow)}"
-        return NO, "\n".join([reason, *times])
+        return NO, "\n".join([f"{reason}; timed {at}", *times])
     if thin:
         reason = f"timed fewer than {FEWEST} times, or without a usable time: "
         return CANNOT_TELL, "\n".join([reason + ", ".join(thin), *times])
     reason = f"not more than 10% slower than {start[:7]}: {', '.join(calls)}"
-    return YES, "\n".join([f"{reason}; timed at {tested_at(tested, head)}", *times])
+    return YES, "\n".join([f"{reason}; timed {at}", *times])
 
 
 def usable(times):

@@ -13,6 +13,7 @@ from common import (
     NO,
     YES,
     CannotTell,
+    Unreadable,
     ahead_of_original,
     ask,
     call,
@@ -162,7 +163,7 @@ def judge_local(folder, base, head):
     branch = readable(git("rev-parse", "--symbolic-full-name", head)).strip()
     if not branch.startswith(("refs/heads/", "refs/remotes/")):
         raise CannotTell("--head has to name a branch, because its name is sent too")
-    texts = {"the name of the branch": branch}
+    texts = {"the name of the branch": branch.split("/", 2)[2]}
     return judge(newest, commits, lambda commit: git(*PLAIN_DIFF, commit, "--"), texts)
 
 
@@ -194,7 +195,7 @@ def judge(newest, commits, diff_of, texts):
             found.append(f"a private word in the author or committer of {short}")
         try:
             files = files_in(readable(diff_of(commit["id"])))
-        except CannotTell as error:
+        except Unreadable as error:
             unread.append(f"{short}: {error}")
             continue
         for path, added in files:
@@ -257,13 +258,13 @@ def readable(output):
     try:
         return output.decode()
     except UnicodeDecodeError as error:
-        raise CannotTell("there is text that is not UTF-8") from error
+        raise Unreadable("there is text that is not UTF-8") from error
 
 
 def files_in(diff):
     """Return each file's path and its added lines with their numbers, or None if binary."""
     if not diff.startswith("diff --git ") or not diff.endswith("\n"):
-        raise CannotTell("there is no whole diff")
+        raise Unreadable("there is no whole diff")
     files = []
     old = new = number = 0
     # Not splitlines: a form feed inside a line would break the count of a hunk.
@@ -277,7 +278,7 @@ def files_in(diff):
             elif line.startswith(" "):
                 old, new, number = old - 1, new - 1, number + 1
             elif not line.startswith("\\"):
-                raise CannotTell("a diff ends in the middle")
+                raise Unreadable("a diff ends in the middle")
         elif line.startswith("diff --git "):
             files.append([same_path(line[len("diff --git ") :]), []])
         elif files and line.startswith(("rename to ", "copy to ")):
@@ -288,9 +289,9 @@ def files_in(diff):
         elif files and line.startswith(("Binary files ", "GIT binary patch")):
             files[-1][1] = None
     if old > 0 or new > 0:
-        raise CannotTell("a diff ends in the middle")
+        raise Unreadable("a diff ends in the middle")
     if any(path is None for path, _ in files):
-        raise CannotTell("the name of a file in a diff cannot be read")
+        raise Unreadable("the name of a file in a diff cannot be read")
     return files
 
 

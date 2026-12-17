@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -43,6 +44,8 @@ app = Path(given["-derivedDataPath"], "Build/Products", given["-configuration"],
 (app / "Contents/Info.plist").write_text("info")
 code = (Path(given["-project"]).parent / "Main.swift").read_text()
 (app / "Contents/MacOS/iMCP").write_text(code.split(" //")[0])
+(app / "Contents/MacOS/iMCP").chmod(0o755 if "{sameness}" != "mode" or "old" in code else 0o644)
+(app / "Contents/link").symlink_to("a" if "{sameness}" != "link" or "old" in code else "b")
 (app / "Contents/Assets.car").write_text(code)
 """
 
@@ -240,7 +243,7 @@ class ProvenTest(BuildsTests, JigTest):
         for body in bodies:
             with self.subTest(body=body):
                 self.promise(body)
-                self.expect(NO, "1 of 2 promises did not hold, first: B")
+                self.expect(NO, "1 of 2 promises did not hold at aaaaaaa, first: B")
 
     def test_cannot_tell_when_there_is_more_than_a_list(self):
         self.record()
@@ -259,14 +262,16 @@ class ProvenTest(BuildsTests, JigTest):
 
     def test_no_when_a_promise_has_no_case(self):
         self.record(cases=[a_case("It logs the tool")])
-        self.expect(NO, "1 of 2 promises have no evidence, first: It hides the rest")
+        self.expect(
+            NO, "1 of 2 promises have no evidence at aaaaaaa, first: It hides the rest"
+        )
 
     def test_no_when_a_case_did_not_hold(self):
         for held in (False, None, "yes"):
             with self.subTest(held=held):
                 cases = [a_case("It logs the tool", held=held), a_case("It hides the rest")]
                 self.record(cases=cases)
-                self.expect(NO, "did not hold, first: It logs the tool")
+                self.expect(NO, "did not hold at aaaaaaa, first: It logs the tool")
 
     def test_cannot_tell_when_a_case_that_was_not_promised_did_not_hold(self):
         promised = [a_case("It logs the tool"), a_case("It hides the rest")]
@@ -281,7 +286,7 @@ class ProvenTest(BuildsTests, JigTest):
     def test_no_when_a_case_has_nothing_to_show(self):
         cases = [a_case("It logs the tool", after=[]), a_case("It hides the rest")]
         self.record(cases=cases)
-        self.expect(NO, "no file to show, first: It logs the tool")
+        self.expect(NO, "no file to show at aaaaaaa, first: It logs the tool")
 
     def test_no_when_nothing_shows_the_version_before(self):
         texts = ("It logs the tool", "It hides the rest")
@@ -559,6 +564,18 @@ class FitTest(JigTest):
                 self.expect(CANNOT_TELL, "name a branch", *where, "--head", head)
         self.expect(YES, "nothing found", *where, "--head", "work")
 
+    def test_a_failed_call_is_not_something_to_look_at(self):
+        self.commit({"a.txt": "x\n"})
+        commit = self.propose()
+        del self.github[f"repos/me/app/commits/{commit} {AS_DIFF}"]
+        self.expect(CANNOT_TELL, "gh failed with exit code 1")
+
+    def test_the_branch_is_read_without_its_prefix(self):
+        (self.home / "private-words.txt").write_text("^secret-castle\n")
+        self.commit({"a.txt": "x\n"})
+        self.git("checkout", "-q", "-b", "secret-castle")
+        self.local(NO, "1 to take out", private="the name of the branch")
+
     def test_too_many_commits(self):
         for number in range(61):
             self.git("commit", "-q", "--allow-empty", "-m", str(number))
@@ -686,7 +703,7 @@ class SameAppTest(JigTest):
                     ["git", "-C", self.clone, *command], check=True, capture_output=True
                 )
             self.commits.append(done.stdout.decode().strip())
-        self.program("xcodebuild", FAKE_XCODEBUILD)
+        self.program("xcodebuild", FAKE_XCODEBUILD.format(sameness="same"))
         self.program("xcrun", FAKE_XCRUN.format(image="same"))
 
     def compare(self, code, public, older, newer, private=""):
@@ -695,7 +712,7 @@ class SameAppTest(JigTest):
 
     def test_it_records_only_the_same_app(self):
         self.record(self.commits[0])
-        self.compare(NO, "1 of 3 files differ", 0, 2, private="Contents/MacOS/iMCP")
+        self.compare(NO, "1 of 6 parts differ", 0, 2, private="Contents/MacOS/iMCP")
         self.assertFalse((self.home / "proof" / self.commits[2]).exists())
         self.compare(YES, "gives the same app", 0, 1)
         written = json.loads(
@@ -704,14 +721,47 @@ class SameAppTest(JigTest):
         self.assertEqual(written["same_app_as"], self.commits[0])
         self.compare(CANNOT_TELL, "has a proof record already", 0, 1)
 
+    def test_a_link_or_a_mode_is_a_part_of_the_app(self):
+        self.record(self.commits[0])
+        for sameness, part in (("mode", "Contents/MacOS/iMCP"), ("link", "Contents/link")):
+            with self.subTest(sameness=sameness):
+                self.program("xcodebuild", FAKE_XCODEBUILD.format(sameness=sameness))
+                self.compare(NO, "1 of 6 parts differ", 0, 1, private=part)
+
+    def test_a_file_that_git_would_not_export_is_built_too(self):
+        (self.clone / ".git/info/attributes").write_text("Main.swift export-ignore\n")
+        self.record(self.commits[0])
+        self.compare(YES, "gives the same app", 0, 1)
+
+    def test_a_stopped_build_leaves_nothing_behind(self):
+        self.record(self.commits[0])
+        marker, places = self.scratch / "pid", self.scratch / "places"
+        places.mkdir()
+        self.program("xcodebuild", f"#!/bin/sh\necho $$ > {marker}\nexec sleep 60\n")
+        done = subprocess.Popen(
+            [JIGS / self.jig, "--dir", str(self.clone), *self.commits[:2]],
+            env={**self.env, "TMPDIR": str(places)},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        while not (marker.exists() and marker.read_text().strip()):
+            time.sleep(0.05)
+        done.terminate()
+        self.assertEqual(done.wait(20), CANNOT_TELL)
+        self.assertEqual(list(places.iterdir()), [])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(marker.read_text()), 0)
+
     def test_another_image_is_another_app(self):
         self.record(self.commits[0])
         self.program("xcrun", FAKE_XCRUN.format(image="{packed}"))
-        self.compare(NO, "1 of 3 files differ", 0, 1, private="Contents/Assets.car")
+        self.compare(NO, "1 of 6 parts differ", 0, 1, private="Contents/Assets.car")
 
     def test_cannot_tell(self):
         self.compare(CANNOT_TELL, "no proof record of its own", 0, 1)
         self.record(self.commits[0])
+        self.record(self.commits[2], builds=the_builds(after={"hashed_before_run": False}))
+        self.compare(CANNOT_TELL, "does not count either", 2, 1)
         self.program("xcodebuild", "#!/bin/sh\nexit 65\n")
         self.compare(CANNOT_TELL, "xcodebuild failed", 0, 1)
 

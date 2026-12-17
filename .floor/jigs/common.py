@@ -30,6 +30,10 @@ class CannotTell(Exception):
     """Its message is the reason, and its first line is published."""
 
 
+class Unreadable(CannotTell):
+    """A part of the change is not readable for a program, but may be for a person."""
+
+
 def answer(judge, help_text):
     """Run a check that takes no arguments, and leave with its answer."""
     if sys.argv[1:] == ["--help"]:
