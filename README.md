@@ -5,7 +5,10 @@ only notes. It shares no history with `main`, and nothing on it is meant for the
 
 One file per area:
 
+- [`calendar.md`](calendar.md): asking before a change reaches other people
+- [`logging.md`](logging.md): tool and client names in the log
 - [`music.md`](music.md): playlists, covers and the Music library
+- [`own-build.md`](own-build.md): keeping our own copy of the app
 
 ## Adding to it
 
