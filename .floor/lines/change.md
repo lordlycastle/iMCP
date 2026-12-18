@@ -16,6 +16,32 @@ The maintainer of `mattt/iMCP` merges and releases. This line ends a change's wo
 side and starts again when a release has it. [README.md](../README.md) says what this branch
 is for.
 
+## Where a change is, and what comes next
+
+`.floor/jigs/station` keeps a private record for each change, named after its branch. Ask it
+before you start, and tell it when you finish:
+
+    station show <branch>
+    station take <branch> <station> --by "<who you are>"
+    station done <branch> <station> --by "<who you are>" --commit <sha> --note "<what came of it>"
+
+The first line of every answer names the next station. Its worker reads the step below, does it,
+and records it. If it is not yours to do, such as a station of the maintainer, stop there and say
+so. A station can only be skipped when the owner decided that; the note says why.
+
+| Station | Steps |
+|---|---|
+| shape | 1 |
+| question | 2 |
+| build, prove, review | 3 |
+| send | 4 to 8 |
+| merge | 9: the maintainer's; `back <branch> question` when they ask for changes |
+| live, watch | 10 |
+
+It records what it is told. It does not check that a station was really done.
+
+## The steps
+
 1. **Start from the original.** Branch off `upstream/main`, never off `floor`. Write down the
    goal, and what will be shown in the running app, before building.
 2. **Ask how else it could go wrong.** Someone who will not build the change reads the goal and
@@ -37,8 +63,8 @@ is for.
    otherwise pick the original project:
    `gh pr create --repo lordlycastle/iMCP --base floor --head <branch> --draft --title <title>
    --body-file <file>`, with "Practice run" in the title. Its text has a `## Proof` list with
-   one item for each thing that was to be shown. Never link the original project's issues or pull requests, there or in a commit: GitHub
-   would show the mention in the original.
+   one item for each thing that was to be shown. Never link the original project's issues or pull
+   requests, there or in a commit: GitHub would show the mention in the original.
 7. **Run the gate** `ready-to-merge`. It means ready to send: the practice pull request is
    closed, never merged.
 8. **The owner opens the real pull request**, with a text of its own.

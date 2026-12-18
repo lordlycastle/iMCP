@@ -9,6 +9,9 @@ before we offer them there, and the checks on that path.
 - [`jigs/`](jigs/): the checks. Each answers one question with yes, no or cannot tell, and says
   beside its program what it does not notice.
 
+[`jigs/station`](jigs/station) is not a check. It keeps the private record of which steps a change
+has been through, and says which one is next.
+
 | Check | Question |
 |---|---|
 | [fit-to-send](jigs/fit-to-send.md) | Is there nothing in the change that should not leave? |

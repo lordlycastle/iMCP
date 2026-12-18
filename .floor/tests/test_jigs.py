@@ -766,6 +766,133 @@ class SameAppTest(JigTest):
         self.compare(CANNOT_TELL, "xcodebuild failed", 0, 1)
 
 
+class StationTest(JigTest):
+    jig = "station"
+
+    def say(self, code, public, line, *more, private=""):
+        return self.expect(code, public, *line.split(), *more, private=private)
+
+    def through(self, *stations):
+        """Pass stations, each by a worker of its own."""
+        for station in stations:
+            commit = ("--commit", "a" * 7) if station in self.versioned else ()
+            self.say(YES, "next: ", f"done fix/bug {station} --by {station}er", *commit)
+
+    versioned = ("build", "prove", "review", "send")
+
+    def test_a_change_goes_from_station_to_station(self):
+        self.through(
+            "shape", "question", "build", "prove", "review", "send", "merge", "live"
+        )
+        self.say(
+            YES, "next: watch", "show fix/bug", private="prove: done at aaaaaaa by proveer"
+        )
+        self.say(YES, "fix/bug: next is watch", "list")
+        self.say(YES, "the change is finished", "done fix/bug watch --by owner")
+        self.say(NO, "none: the change is finished", "take fix/bug watch --by owner")
+
+    def test_only_the_next_station_can_be_done(self):
+        self.through("shape")
+        for did in ("take", "done", "skip"):
+            with self.subTest(did=did):
+                self.say(
+                    NO,
+                    "the next station is question",
+                    f"{did} fix/bug build --by x --note y",
+                )
+
+    def test_who_may_not_do_what(self):
+        self.through("shape", "question")
+        self.say(NO, "Questioner did question", "take fix/bug build --by Questioner")
+        self.through("build")
+        self.say(
+            NO, "builder did build", f"done fix/bug prove --by builder --commit {'a' * 7}"
+        )
+        self.through("prove")
+        for worker, did in (("builder", "build"), ("proveer", "prove")):
+            with self.subTest(worker=worker):
+                self.say(NO, f"{worker} did {did}", f"take fix/bug review --by {worker}")
+
+    def test_everyone_who_built_counts_as_a_builder(self):
+        self.through("shape", "question", "build")
+        self.say(YES, "next: prove", f"done fix/bug build --by second --commit {'b' * 7}")
+        for worker in ("builder", "second"):
+            with self.subTest(worker=worker):
+                self.say(NO, "did build", f"take fix/bug prove --by {worker}")
+
+    def test_a_new_version_has_to_be_proven_and_reviewed_again(self):
+        self.through("shape", "question", "build", "prove", "review", "send")
+        again = f"done fix/bug prove --by x --commit {'b' * 7}"
+        self.say(YES, "next: prove", f"done fix/bug build --by builder --commit {'b' * 40}")
+        self.say(NO, "recorded at bbbbbbb", f"done fix/bug prove --by x --commit {'a' * 7}")
+        self.say(NO, "needs --commit", "done fix/bug prove --by x")
+        self.say(YES, "next: review", again)
+
+    def test_a_merged_change_is_not_built_again(self):
+        self.through("shape", "question", "build", "prove", "review", "send", "merge")
+        self.say(
+            NO, "the next station is live", f"done fix/bug build --by x --commit {'b' * 7}"
+        )
+
+    def test_one_worker_at_a_time(self):
+        self.through("shape")
+        self.say(YES, "taken by one since", "take fix/bug question --by one")
+        self.say(NO, "one has taken question", "take fix/bug question --by two")
+        self.say(NO, "one has taken question", "done fix/bug question --by two")
+        self.say(YES, "taken by two since", "take fix/bug question --by two --take-over")
+        self.say(YES, "next: build", "done fix/bug question --by two")
+
+    def test_back_and_skip_keep_the_reason(self):
+        self.through("shape", "question", "build", "prove", "review", "send")
+        line = "back fix/bug question --by maintainer --note"
+        self.say(
+            YES, "next: question", line, "asked for 5 changes", private="build: not done"
+        )
+        self.say(NO, "nothing to go back to", "back fix/bug prove --by x --note y")
+        line = "skip fix/bug question --by owner --note"
+        self.say(YES, "next: build", line, "they said so", private="skipped by owner")
+        record = (self.home / "changes/fix__bug.jsonl").read_text()
+        self.assertIn("asked for 5 changes", record)
+        self.assertEqual(len(record.splitlines()), 8)
+
+    def test_wrong_calls_and_broken_records(self):
+        for line in (
+            "show ../x",
+            "done fix/bug shape --by",
+            "skip fix/bug shape --by x",
+            "done b nap --by x",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.ask(*line.split(), capture_output=True).returncode, 2)
+        self.say(CANNOT_TELL, "no record of fix/bug", "show fix/bug")
+        self.say(YES, "no changes are recorded", "list")
+        self.through("shape")
+        with open(self.home / "changes/fix__bug.jsonl", "a") as file:
+            file.write('{"station": "shape"}\n')
+        self.say(CANNOT_TELL, "line 2 of fix__bug.jsonl", "show fix/bug")
+        self.say(CANNOT_TELL, "line 2 of fix__bug.jsonl", "done fix/bug question --by x")
+
+    def test_two_at_once_cannot_take_the_same_station(self):
+        self.through("shape")
+        (self.bin / "gh.json").write_text("{}")
+        workers = [
+            subprocess.Popen(
+                [
+                    JIGS / self.jig,
+                    "take",
+                    "fix/bug",
+                    "question",
+                    "--by",
+                    f"worker {number}",
+                ],
+                env=self.env,
+                stdout=subprocess.DEVNULL,
+            )
+            for number in range(8)
+        ]
+        self.assertEqual(sorted(each.wait(30) for each in workers), [YES] + [NO] * 7)
+
+
 class HelpTest(JigTest):
     def test_help_does_no_work(self):
         self.env["IMCP_FLOOR_HOME"] = "/nowhere"
@@ -775,6 +902,8 @@ class HelpTest(JigTest):
                 self.assertIn("Read-only:", first + rest)
         self.jig = "record-same-app"
         self.expect(YES, "usage:", "--help", private="Writes one proof record")
+        self.jig = "station"
+        self.expect(YES, "usage:", "--help", private="list and show only read")
 
 
 if __name__ == "__main__":

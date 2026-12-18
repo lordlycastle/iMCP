@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+import argparse
+import fcntl
+import json
+import re
+import sys
+from datetime import datetime, timezone
+
+sys.dont_write_bytecode = True
+
+from common import NO, YES, CannotTell, ask, finish, private_folder
+
+STATIONS = {
+    "shape": "write down the goal, and what will be shown in the running app",
+    "question": "ask how else it could go wrong; not by whoever will build it",
+    "build": "build it on a branch off upstream/main, tests green",
+    "prove": "show it in the running app, extreme inputs too; not by a builder",
+    "review": "review it without the plan's scope; not by a builder or the prover",
+    "send": "practice pull request and gate, then the owner opens the real one",
+    "merge": "the maintainer reviews and merges; if they ask for changes, go back to question",
+    "live": "the maintainer releases a version that has it",
+    "watch": "the owner sees it working in the installed iMCP; then it is finished",
+}
+ORDER = list(STATIONS)
+# What these say is only true of one version of the code.
+AT_A_COMMIT = ("build", "prove", "review", "send")
+APART = {
+    "question": ["build"],
+    "build": ["question"],
+    "prove": ["build"],
+    "review": ["build", "prove"],
+}
+DESCRIPTION = """\
+Read or add to the private record of which stations a change has been through.
+
+list and show only read. take, done, skip and back each add one line to
+changes/<change>.jsonl in the private folder, and change nothing else: no branch, no pull
+request. Nothing is ever removed from the record; back is how to undo.
+
+  list   every change and its next station
+  show   one change: each station, who did it, and what comes next
+  take   say that you are working on the next station
+  done   say that the next station is finished
+  skip   pass over the next station, with the reason; only the owner decides that
+  back   return to an earlier station; it and all after it have to be done again
+
+Doing build again, after a new commit, takes prove, review and send back as well."""
+EPILOG = f"""\
+stations, in order:
+{chr(10).join(f"  {name:9}{what}" for name, what in STATIONS.items())}
+
+not noticed:
+  - whether a station was really done, or by whom: it records what it is told
+  - a new commit on the branch that nobody recorded with: done build
+
+environment:
+  IMCP_FLOOR_HOME  the private folder (default: ~/.local/state/imcp-floor)
+
+exit status, with the reason on the first line of stdout:
+  0  shown or recorded
+  1  refused: another station is next, someone else has it, or the worker may not do it
+  2  wrong call, or the record could not be read
+
+example:
+  station show fix/some-bug
+  station take fix/some-bug prove --by "prover agent 1"
+  station done fix/some-bug prove --by "prover agent 1" --commit 0123abc --note "4 cases held\""""
+
+
+class Refused(Exception):
+    """Its message is the reason."""
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="station",
+        description=DESCRIPTION,
+        epilog=EPILOG,
+        allow_abbrev=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+    commands.add_parser("list", help="Read-only: every change and its next station")
+    show = commands.add_parser("show", help="Read-only: one change, station by station")
+    show.add_argument("change", type=change_name, help="the name of its branch")
+    summaries = {
+        "take": "Adds a line: you are working on the next station",
+        "done": "Adds a line: the next station is finished",
+        "skip": "Adds a line: the next station is passed over, as the owner decided",
+        "back": "Adds a line: return to an earlier station and redo all from there",
+    }
+    for name, summary in summaries.items():
+        command = commands.add_parser(name, help=summary, description=f"{summary}.")
+        command.add_argument("change", type=change_name, help="the name of its branch")
+        command.add_argument("station", choices=ORDER, help="the station")
+        command.add_argument("--by", required=True, type=line_of_text, help="who you are")
+        needed = name in ("skip", "back")
+        command.add_argument(
+            "--note",
+            type=line_of_text,
+            required=needed,
+            help="the reason" if needed else "what came out of it, or where it is",
+        )
+        if name == "take":
+            command.add_argument(
+                "--take-over", action="store_true", help="even if someone else has it"
+            )
+        if name == "done":
+            command.add_argument(
+                "--commit",
+                type=commit_name,
+                help=f"the version it is about, required for {', '.join(AT_A_COMMIT)}",
+            )
+    options = parser.parse_args()
+    finish(*ask(run, options))
+
+
+def run(options):
+    folder = private_folder() / "changes"
+    try:
+        if options.command == "list":
+            return YES, listed(folder)
+        if options.command == "show":
+            return YES, shown(options.change, read(path_of(folder, options.change)))
+        return YES, add(folder, options)
+    except Refused as error:
+        return NO, f"refused: {error}"
+
+
+def change_name(text):
+    if not re.fullmatch(r"[A-Za-z0-9][\w./-]*", text) or ".." in text or "__" in text:
+        raise argparse.ArgumentTypeError("is not a plain branch name")
+    return text
+
+
+def commit_name(text):
+    if not re.fullmatch(r"[0-9a-f]{7,40}", text):
+        raise argparse.ArgumentTypeError(
+            "is not a commit, 7 to 40 lowercase hex characters"
+        )
+    return text
+
+
+def line_of_text(text):
+    line = " ".join(text.split())
+    if not line:
+        raise argparse.ArgumentTypeError("is empty")
+    return line
+
+
+def path_of(folder, change):
+    return folder / f"{change.replace('/', '__')}.jsonl"
+
+
+def read(path):
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError) as error:
+        raise CannotTell("the record cannot be read") from error
+    events = []
+    for number, line in enumerate(lines, 1):
+        try:
+            event = json.loads(line)
+            known = event["station"] in STATIONS and {"did", "by", "at", "note"} <= set(
+                event
+            )
+        except (ValueError, KeyError, TypeError):
+            known = False
+        if not known:
+            raise CannotTell(f"line {number} of {path.name} is not a record")
+        events.append(event)
+    return events
+
+
+def state_of(events):
+    """Return the stations that still count, who has the next one, and everyone who built."""
+    passed, taken, builders = {}, None, []
+    for event in events:
+        station = event["station"]
+        if event["did"] == "take":
+            taken = event
+            continue
+        taken = None
+        for later in ORDER[ORDER.index(station) :]:
+            passed.pop(later, None)
+        if event["did"] in ("done", "skip"):
+            passed[station] = event
+        if event["did"] == "done" and station == "build":
+            builders.append(event["by"])
+    return passed, taken, builders
+
+
+def next_of(passed):
+    return next((station for station in ORDER if station not in passed), None)
+
+
+def add(folder, options):
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = path_of(folder, options.change)
+    # The lock is held until the line is written, so two workers can't take one station.
+    with open(path, "a+", encoding="utf-8") as file:
+        fcntl.flock(file, fcntl.LOCK_EX)
+        events = read(path)
+        event = {
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            "did": options.command,
+            "station": options.station,
+            "by": options.by,
+            "note": options.note or "",
+        }
+        if options.command == "done" and options.commit:
+            event["commit"] = options.commit
+        check(event, events, getattr(options, "take_over", False))
+        file.write(json.dumps(event, ensure_ascii=False) + "\n")
+    return shown(options.change, [*events, event])
+
+
+def check(event, events, take_over):
+    passed, taken, builders = state_of(events)
+    station, did, by = event["station"], event["did"], event["by"]
+    following = next_of(passed)
+    if did == "back":
+        if station not in passed:
+            raise Refused(
+                f"{station} has not been passed, so there is nothing to go back to"
+            )
+        return
+    again = (
+        did != "skip" and station == "build" and "build" in passed and "merge" not in passed
+    )
+    if station != following and not again:
+        raise Refused(f"the next station is {following or 'none: the change is finished'}")
+    if taken and not same(taken["by"], by) and not take_over:
+        raise Refused(f"{taken['by']} has taken {taken['station']} since {taken['at']}")
+    if did == "skip":
+        return
+    others = {"build": builders}
+    others.update(
+        {s: [e["by"]] for s, e in passed.items() if e["did"] == "done" and s != "build"}
+    )
+    for earlier in APART.get(station, []):
+        if any(same(by, other) for other in others.get(earlier, [])):
+            raise Refused(f"{by} did {earlier}, so someone else has to do {station}")
+    if did == "done" and station in AT_A_COMMIT:
+        commit = event.get("commit")
+        if not commit:
+            raise Refused(f"{station} needs --commit, the version it is about")
+        built = passed.get("build", {}).get("commit")
+        if station != "build" and built and not same_commit(commit, built):
+            raise Refused(
+                f"build was recorded at {built[:7]}; record build at {commit[:7]} first"
+            )
+
+
+def same(one, other):
+    return one.casefold() == other.casefold()
+
+
+def same_commit(one, other):
+    return one.startswith(other) or other.startswith(one)
+
+
+def shown(change, events):
+    if not events:
+        raise CannotTell(
+            f"there is no record of {change}; start it with: done {change} shape"
+        )
+    passed, taken, _ = state_of(events)
+    following = next_of(passed)
+    if following:
+        first = f"next: {following}: {STATIONS[following]}"
+        if taken:
+            first += f"; taken by {taken['by']} since {taken['at']}"
+    else:
+        first = "next: none: the change is finished"
+    lines = [first, f"change: {change}"]
+    for station in ORDER:
+        event = passed.get(station)
+        if not event:
+            lines.append(f"{station}: not done")
+            continue
+        version = f" at {event['commit'][:7]}" if event.get("commit") else ""
+        note = f": {event['note']}" if event["note"] else ""
+        did = "skipped" if event["did"] == "skip" else "done"
+        lines.append(
+            f"{station}: {did}{version} by {event['by']}, {event['at'][:10]}{note}"
+        )
+    return "\n".join(lines)
+
+
+def listed(folder):
+    lines = []
+    for path in sorted(folder.glob("*.jsonl")) if folder.is_dir() else []:
+        events = read(path)
+        if events:
+            following = next_of(state_of(events)[0])
+            name = path.stem.replace("__", "/")
+            lines.append(f"{name}: {f'next is {following}' if following else 'finished'}")
+    return "\n".join(lines) or "no changes are recorded"
+
+
+if __name__ == "__main__":
+    main()
