@@ -23,8 +23,12 @@ is for.
    Each answer becomes one more thing to show in the running app, or is written down as left
    out, with the reason. On trial here since 17 December 2026: the maintainer's first two reviews
    found 9 such cases that nobody had planned to show.
-3. **Build, prove, review.** Three different workers. The proof comes from the running app,
-   built from a clean checkout of the commit, next to the app as it was before.
+3. **Build, prove, review.** Three different workers.
+   - The proof comes from the running app, built from a clean checkout of the commit, next to the
+     app as it was before. It includes extreme inputs: a huge one, a hostile one, and a call
+     cancelled halfway, on the paths with and without a question to the person.
+   - The reviewer gets the change, its text and the issue, and is not told what the plan left out
+     of scope. A risk that the plan accepted is still reported.
 4. **Look before the push.** A push to this fork is public at once. From a checkout of this
    branch: `.floor/jigs/fit-to-send --before-push --base upstream/main --head <branch>`.
 5. **Bring this branch up to date.** Merge `upstream/main` into `floor` and push it to the fork.
