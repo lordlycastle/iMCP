@@ -7,7 +7,8 @@ and we don't plan to write code for it.
 
 - **Should one trusted client be allowed to send without the confirmation window on the Mac?**
   https://github.com/mattt/iMCP/pull/442 asks this and adds sending by SMTP. The maintainer had not
-  answered by 18 December. We think every send should keep the window.
+  answered by 18 December. We asked to keep the window
+  for every send: https://github.com/mattt/iMCP/pull/442#issuecomment-7848933177
 
 ## To look at again
 
