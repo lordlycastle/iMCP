@@ -1,10 +1,10 @@
 # Our own build
 
-## To decide on 31 December
+## Not needed for now
 
-- **Whether to build and install our own copy.** Only worth it if
-  https://github.com/mattt/iMCP/pull/454 still has no answer by then. It would be the latest release
-  plus our open pull requests.
+- **Decided on 31 December: no own copy yet.** The maintainer reviewed
+  https://github.com/mattt/iMCP/pull/454 three times in two weeks and released the logging change in
+  1.10.0, so waiting for the original is enough. Look again if a review stalls for weeks.
 
 ## What is known
 
